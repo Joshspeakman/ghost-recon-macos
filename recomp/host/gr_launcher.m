@@ -38,6 +38,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "crash_log.h"
 
 /* olive drab, khaki and field green: the colours of the game's own menus, kept quiet */
 static NSColor *rgb(CGFloat r, CGFloat g, CGFloat b) { return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1]; }
@@ -103,6 +104,7 @@ enum { W = 960, H = 700 };
 @property NSArray<GRCampaign *> *campaigns; @property NSInteger campaign;
 @property NSArray<GRTile *> *tiles; @property NSInteger hover, pressed, focus;   /* focus: -1 the cards, else a tile */
 @property NSArray<GRTile *> *rows; @property BOOL open; @property NSInteger rowFocus;   /* the Graphics Options panel */
+@property NSString *panelTitle, *panelCaption;   /* another panel (Crash Log): its title, a paragraph under its rows */
 @property NSString *hint; @property NSImage *logo;
 @property double t, switchT; @property NSInteger prevCampaign; @property NSMutableDictionary *cache;   /* the animation's clock; pictures drawn once */
 @property (copy) void (^onPlay)(void); @property (copy) void (^onQuit)(void); @property (copy) void (^onChange)(void);
@@ -123,7 +125,7 @@ enum { W = 960, H = 700 };
 }
 - (NSRect)playRect { return NSMakeRect(W - 48 - 230, H - 70, 230, 52); }
 - (NSRect)quitRect { return NSMakeRect(W - 48 - 230 - 16 - 150, H - 70, 150, 52); }
-- (NSRect)panelRect { CGFloat h = 86 + 60 * (CGFloat)self.rows.count; return NSMakeRect(130, MAX(40, 486 - h), 700, h); }
+- (NSRect)panelRect { CGFloat h = 86 + 60 * (CGFloat)self.rows.count + (self.panelCaption.length ? 96 : 0); return NSMakeRect(130, MAX(40, 486 - h), 700, h); }
 - (NSRect)rowRect:(NSInteger)k { NSRect p = self.panelRect; return NSMakeRect(p.origin.x + 30, p.origin.y + 72 + 60 * k, p.size.width - 60, 52); }
 - (NSRect)rowArrow:(NSInteger)k right:(BOOL)right { NSRect r = [self rowRect:k]; return NSMakeRect(right ? NSMaxX(r) - 34 : NSMaxX(r) - 330, r.origin.y + 3, 30, 30); }
 - (NSRect)rowValue:(NSInteger)k { NSRect r = [self rowRect:k]; return NSMakeRect(NSMaxX(r) - 300, r.origin.y + 4, 262, 28); }
@@ -356,7 +358,7 @@ static void rule_x(CGFloat x0, CGFloat x1, CGFloat y, CGFloat alpha)
     corners(NSInsetRect(p, -7, -7), 18, 1.5, accent());
     [accent() setFill]; NSRectFill(NSMakeRect(p.origin.x, p.origin.y, p.size.width, 3));
     reticle(NSMakePoint(p.origin.x + 44, p.origin.y + 31), 9, 1.5, accent());
-    draw_text(@"GRAPHICS OPTIONS", heavy(30), text_c(), NSMakeRect(p.origin.x + 68, p.origin.y + 18, 400, 34), NSTextAlignmentLeft, nil, 4);
+    draw_text(self.panelTitle ?: @"GRAPHICS OPTIONS", heavy(30), text_c(), NSMakeRect(p.origin.x + 68, p.origin.y + 18, 400, 34), NSTextAlignmentLeft, nil, 4);
     draw_text(@"FOR EVERY CAMPAIGN", heavy(14), dim(), NSMakeRect(NSMaxX(p) - 330, p.origin.y + 27, 300, 18), NSTextAlignmentRight, nil, 3);
     [[accent() colorWithAlphaComponent:0.25] setFill]; fill_over(NSMakeRect(p.origin.x + 30, p.origin.y + 58, p.size.width - 60, 1));
     for (NSInteger k = 0; k < (NSInteger)self.rows.count; k++) {
@@ -371,6 +373,9 @@ static void rule_x(CGFloat x0, CGFloat x1, CGFloat y, CGFloat alpha)
         draw_text(c[@"note"] ?: @"", body(11.5, NO), dim(), NSMakeRect(r.origin.x + 6, r.origin.y + 33, r.size.width - 12, 18), NSTextAlignmentRight, nil, 0);
         if (k + 1 < (NSInteger)self.rows.count) { [[text_c() colorWithAlphaComponent:0.08] setFill]; fill_over(NSMakeRect(r.origin.x, NSMaxY(r) + 4, r.size.width, 1)); }
     }
+    if (self.panelCaption.length && self.rows.count) { NSRect last = [self rowRect:(NSInteger)self.rows.count - 1];   /* a paragraph under the rows */
+        [self.panelCaption drawWithRect:NSMakeRect(last.origin.x + 6, NSMaxY(last) + 14, last.size.width - 12, 84) options:NSStringDrawingUsesLineFragmentOrigin
+                             attributes:@{NSFontAttributeName: body(14, NO), NSForegroundColorAttributeName: text_c()}]; }
 }
 - (NSString *)cardHint:(NSInteger)i
 {
@@ -745,7 +750,7 @@ static NSAlert *alert(NSString *msg, NSString *info) { NSAlert *a = [NSAlert new
 // ---------------------------------------------------------------- the launcher
 @interface GRLauncher : NSObject <NSApplicationDelegate>
 @property (strong) NSWindow *window; @property (strong) GRLaunchView *view; @property (strong) NSTimer *timer;
-@property (strong) GRTile *display, *notch, *resolution, *vsync, *updates;
+@property (strong) GRTile *display, *notch, *resolution, *vsync, *updates, *crash;
 @property NSString *game, *data, *plistPath, *binPath, *exePath, *updater, *branch, *built;
 @property BOOL embedded, ready;   /* embedded: inside the game (ds_launcher_run); ready: the game binary is there to run */
 @property NSInteger result;
@@ -843,7 +848,16 @@ static NSAlert *alert(NSString *msg, NSString *info) { NSAlert *a = [NSAlert new
         for (GRTile *t in @[display, resTile, vsync]) [a addObject:t.choices[t.index][@"short"] ?: t.choices[t.index][@"label"]];
         return [a componentsJoinedByString:@"  ·  "];
     };
-    __weak GRLaunchView *wv = v; gfx.activate = ^{ [wv openPanel]; };
+    NSArray<GRTile *> *gfxRows = v.rows;
+    __weak GRLaunchView *wv = v; gfx.activate = ^{ wv.rows = gfxRows; wv.panelTitle = nil; wv.panelCaption = nil; [wv openPanel]; };
+    /* the crash log (crash_log.h): one row and what it keeps, in a panel of its own */
+    NSArray *cc = crashlog_choices();
+    GRTile *crash = self.crash = [GRTile new]; crash.title = @"Crash Log";
+    crash.choices = @[@{@"value": @"on", @"label": @"On", @"note": cc[0][@"note"]}, @{@"value": @"off", @"label": @"Off", @"note": cc[1][@"note"]}];
+    crash.index = crashlog_pref_on(saved) ? 0 : 1;
+    __weak GRTile *wcr = crash;
+    crash.summary = ^NSString * { return wcr.index ? @"Off" : @"On"; };
+    crash.activate = ^{ GRTile *c = wcr; if (!c) return; wv.rows = @[c]; wv.panelTitle = @"CRASH LOG"; wv.panelCaption = CRASHLOG_CAPTION; [wv openPanel]; };
     /* the game's writes go to the data folder's copy of the game folder (<data>/game, main.m): each campaign's saves
      * in its mod's folder there (Mods/Origmiss, Mp1, Mp2: save/game campaigns and checkpoints, save/replay) */
     NSString *game = self.game, *dataDir = self.data;
@@ -875,7 +889,7 @@ static NSAlert *alert(NSString *msg, NSString *info) { NSAlert *a = [NSAlert new
         [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:game isDirectory:YES]];
     };
     [self setupUpdates];
-    v.tiles = @[gfx, saves, files, self.updates];
+    v.tiles = @[gfx, saves, files, crash, self.updates];
     __weak GRLauncher *ws = self;
     v.onChange = ^{ [ws save]; };
     if (dev_env("CAMPAIGN")) v.campaign = MAX(0, MIN(NCAMP - 1, atoi(dev_env("CAMPAIGN"))));   /* development */
@@ -888,7 +902,7 @@ static NSAlert *alert(NSString *msg, NSString *info) { NSAlert *a = [NSAlert new
     GRLaunchView *v = self.view;
     if (dev_env("HOVER")) v.hover = atoi(dev_env("HOVER"));
     if (dev_env("FOCUS")) v.focus = atoi(dev_env("FOCUS"));
-    if (dev_env("OPEN")) v.open = YES;
+    if (dev_env("OPEN") && !strcmp(dev_env("OPEN"), "crash")) self.crash.activate(); else if (dev_env("OPEN")) v.open = YES;
     v.t = dev_env("TIME") ? atof(dev_env("TIME")) : 4.0; v.switchT = -10; v.prevCampaign = v.campaign;   /* (the animation's clock, seconds) */
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)v.bounds.size.width * 2 pixelsHigh:(NSInteger)v.bounds.size.height * 2
                                                                 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
@@ -995,7 +1009,7 @@ static NSAlert *alert(NSString *msg, NSString *info) { NSAlert *a = [NSAlert new
 - (NSDictionary *)choices
 {
     return @{@"campaign": @(CAMPAIGNS[self.view.campaign].id), @"display": val(self.display), @"notch": val(self.notch),
-             @"resolution": val(self.resolution), @"vsync": val(self.vsync)};
+             @"resolution": val(self.resolution), @"vsync": val(self.vsync), CRASHLOG_KEY: self.crash ? val(self.crash) : @"on"};
 }
 - (void)save
 {
