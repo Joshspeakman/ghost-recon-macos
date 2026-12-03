@@ -72,9 +72,9 @@ typedef struct {
 static const CampaignDef CAMPAIGNS[3] = {
     {"gr", "Ghost Recon", NULL, "RUSSIA · 2008", "Origmiss", "15300 15301", 0.75, 0.45, 0.22, 0.26, 0.17, "2001",
      "2008. Ultranationalists take Moscow and roll into Georgia and the Baltics. Six Green Berets go in first, unseen.", "THE GHOSTS · 1ST BATTALION, 5TH SFG"},
-    {"ds", "Desert Siege", "DESERT SIEGE", "ETHIOPIA · 2009", "Mp1", "13620 13621", 0.72, 0.45, 0.40, 0.34, 0.21, "2002",
+    {"ds", "Desert Siege", "DESERT SIEGE", "ETHIOPIA · 2009", "Mp1", "13620 13621", 0.45, 0.45, 0.40, 0.34, 0.21, "2002",
      "2009. Ethiopia's army pours across the border into Eritrea. The Ghosts deploy to the Horn of Africa to break it.", "OPERATION · HORN OF AFRICA"},
-    {"it", "Island Thunder", "ISLAND THUNDER", "CUBA · 2010", "Mp2", "13630 13631", 0.80, 0.40, 0.12, 0.25, 0.18, "2002",
+    {"it", "Island Thunder", "ISLAND THUNDER", "CUBA · 2010", "Mp2", "13630 13631", 1.00, 0.40, 0.12, 0.25, 0.18, "2002",
      "2010. Cuba's first free election draws a guerrilla army out of the hills. The Ghosts land to keep the vote alive.", "OPERATION · ISLAND THUNDER"},
 };
 enum { NCAMP = 3 };

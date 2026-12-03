@@ -4,11 +4,14 @@
 The launch window's art for Ghost Recon or one of its expansions (install.sh), written to the given folder (never to
 this project), from the Steam store page: Ghost Recon 15300, Desert Siege 13620, Island Thunder 13630. These old store
 pages have no library hero or transparent logo, so the window draws the titles itself and uses screenshots:
-  hero.jpg     a full-size (1920x1080) screenshot, across the top of the window
+  hero.jpg     a screenshot at the store's original size (1600x1200 for the expansions, 800x600 for Ghost Recon; the
+               1920x1080-fitted copy if the original has gone): the backdrop's first slide and the expansions' portrait
   shot1.jpg    another screenshot (600x338): the campaign's card
   header.jpg   the store page's header (the box art's logo on white), kept for reference; the window doesn't use it
 Chosen screenshots are asked for by name; if one has gone, the store's screenshot list (appdetails) fills the gap.
-  shot-<n>.jpg more of the store page's screenshots (1920x1080): the backdrop's slides
+  shot-<n>.jpg more of the store page's screenshots (original size, as hero.jpg): the backdrop's slides
+  .art-version which art this folder holds: an older (or missing) one fetches hero.jpg and shot-<n>.jpg again, each
+               replaced only once its new copy has downloaded
 With --game, from the player's own copy (nothing of it is kept in this project):
   logo.png     the game's own title (Tom Clancy's GHOST RECON), keyed out of its main menu (the menu's picture with the
                title, less the same picture without it: Data/Shell/Art/main_menu-02.rsb and shell_bgd-02.rsb)
@@ -36,6 +39,7 @@ GOG_COVER = 'https://images.gog-statics.com/3c6ff5b86bd1f3b1a43dd7b16183a8121dc7
 GOG_KEYART = 'https://images.gog-statics.com/4f0ce624e272b3ef7aeeac53cfd210fd59cc56b1f41f6ee49a636c2caf4e3b30.png'
 GOG_API = 'https://api.gog.com/v2/games/1207658751?locale=en-US'
 JPG = b'\xff\xd8'
+ART_VERSION = '2'   # 2: the store's screenshots at their original size (was the 1920x1080-fitted 1440x1080)
 
 def fetch(url):
     req = urllib.request.Request(url, headers={'User-Agent': 'ghost-recon-installer'})
@@ -233,18 +237,32 @@ def main():
     app, hero, card = GAMES[args[0]]; out = args[1]; os.makedirs(out, exist_ok=True)
     if game: from_copy(args[0], game, out)
     if '--no-downloads' in sys.argv[1:]: return 0
+    vfile = os.path.join(out, '.art-version')
+    try: fresh = open(vfile).read().strip() == ART_VERSION
+    except OSError: fresh = False
     have = lambda n: os.path.exists(os.path.join(out, n))
+    keep = lambda n: have(n) and fresh   # (an older folder's screenshots are fetched again, each kept until its new copy is in)
+    big = lambda name, p: download(ASSET % (app, '%s.jpg' % name), p) or download(ASSET % (app, '%s.1920x1080.jpg' % name), p)
     if not have('header.jpg'): download(ASSET % (app, 'header.jpg'), os.path.join(out, 'header.jpg'))
     if args[0] == 'gr': gog_art(out)
-    spare = None
-    for n, name, size in (('hero.jpg', hero, '1920x1080'), ('shot1.jpg', card, '600x338')):
-        p = os.path.join(out, n)
-        if have(n) or download(ASSET % (app, '%s.%s.jpg' % (name, size)), p): continue
-        if spare is None: spare = [s for s in store_shots(app) if s not in (hero, card)]   # a chosen one has gone
-        while spare and not download(ASSET % (app, '%s.%s.jpg' % (spare.pop(0), size)), p): pass
+    spare = None; ok = True   # ok: every screenshot is at this version's size (else the next run tries again)
+    p = os.path.join(out, 'hero.jpg')
+    if not keep('hero.jpg') and not big(hero, p):
+        ok = False
+        if not have('hero.jpg'):
+            spare = [s for s in store_shots(app) if s not in (hero, card)]   # the chosen one has gone
+            while spare and not big(spare.pop(0), p): pass
+    p = os.path.join(out, 'shot1.jpg')
+    if not have('shot1.jpg') and not download(ASSET % (app, '%s.600x338.jpg' % card), p):
+        if spare is None: spare = [s for s in store_shots(app) if s not in (hero, card)]
+        while spare and not download(ASSET % (app, '%s.600x338.jpg' % spare.pop(0)), p): pass
     others = [x for x in store_shots(app) if x not in (hero, card)][:4]   # more of the store's screenshots: slides
+    if not others: ok = False                                             # (no answer from the store)
     for k, name in enumerate(others):
-        if not have('shot-%d.jpg' % (k + 2)): download(ASSET % (app, '%s.1920x1080.jpg' % name), os.path.join(out, 'shot-%d.jpg' % (k + 2)))
+        if not keep('shot-%d.jpg' % (k + 2)) and not big(name, os.path.join(out, 'shot-%d.jpg' % (k + 2))): ok = False
+    if ok and not fresh:
+        with open(vfile + '.part', 'w') as f: f.write(ART_VERSION + '\n')
+        os.replace(vfile + '.part', vfile)
     return 0 if have('hero.jpg') or have('shot1.jpg') else 1
 
 if __name__ == '__main__': sys.exit(main())
