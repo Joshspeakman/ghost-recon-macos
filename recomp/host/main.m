@@ -656,7 +656,7 @@ static void type_text(NSString *text)
 /* After a crash: say so, and offer the report (not in test mode). In the sandbox (Delta Force) Finder can't be asked to
  * show it; the next start, before the sandbox, offers it again. */
 static int sandboxed;
-static void show_report_alert(NSString *title, NSString *path)
+static void show_report_alert_plain(NSString *title, NSString *path)
 {
     NSAlert *al = [NSAlert new]; al.alertStyle = NSAlertStyleWarning; al.messageText = title;
     al.informativeText = [NSString stringWithFormat:@"A report was saved:\n%@\n\nIt says what the game was doing, so the problem can be found and fixed.%@", path,
@@ -666,13 +666,17 @@ static void show_report_alert(NSString *title, NSString *path)
     [NSApp activateIgnoringOtherApps:YES];
     if ([al runModal] == NSAlertFirstButtonReturn) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
 }
+#define CRASHLOG_GAME @DS2_TITLE
+#define CRASHLOG_REPO @"Joshspeakman/ghost-recon-macos"
+#define CRASHLOG_OPTIONS @[@"campaign", @"display", @"notch", @"resolution", @"vsync"]
+#include "crash_log.m"   /* the crash log (launcher option "Keep a crash log"): show_report_alert */
 static void *game_thread(void *arg)
 {
     (void)arg; char msg[256];
     uint32_t code = w32_run(msg, sizeof msg);
     fprintf(stderr, "DungeonSiegeNative: game ended: %s\n", msg);
     game_running = 0;
-    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : 0;
+    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : crashlog_unreported(msg);
     NSString *path = rp ? @(rp) : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         capture(0);
@@ -785,6 +789,29 @@ static void on_fatal_signal(int sig)
     if (n > 0) write(2, m, (size_t)n);
     signal(sig, SIG_DFL); raise(sig);
 }
+/* Quick exit from a controller (with Command-Q and the game's own Quit menu): View + Menu held for 1.5 s quits, from
+ * any controller, in any game or menu. DS_QA_QUIT=hold (development) holds it 3 s after start. */
+static void quick_exit_watch(void)
+{
+    static dispatch_source_t t; static double since; static int qa = -1;
+    if (t) return;
+    if (qa < 0) qa = getenv("DS_QA_QUIT") && !strcmp(getenv("DS_QA_QUIT"), "hold");
+    double start = CACurrentMediaTime();
+    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(t, ^{
+        int held = qa && CACurrentMediaTime() - start >= 3;
+        for (GCController *c in GCController.controllers) {
+            GCExtendedGamepad *g = c.extendedGamepad;
+            if (g && g.buttonMenu.pressed && g.buttonOptions.pressed) held = 1;
+        }
+        if (!held) { since = 0; return; }
+        if (!since) since = CACurrentMediaTime();
+        else if (CACurrentMediaTime() - since >= 1.5) { fprintf(stderr, "host: quick exit (View + Menu held)\n"); [NSApp terminate:nil]; }
+    });
+    dispatch_resume(t);
+}
+
 int main(int argc, char **argv)
 {
     if (getenv("DS_LOG_FILE")) setvbuf(stderr, NULL, _IOLBF, 0);   /* a launcher sent stderr to the log: keep lines on a kill */
@@ -796,7 +823,12 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[k], "--data")) data = argv[k + 1];
         }
 #if defined(DF_EDITION) || defined(GTA_EDITION)
+#ifdef DS_EASY_INSTALL
+        int ds_easy_install(const char **, const char **, const char **);   /* setup/setup_ui.m: returns only when the game is ready */
+        if (!exe && !game && !data) { if (ds_easy_install(&exe, &game, &data) < 0) bundle_launch(argv[0], &exe, &game, &data); }
+#else
         if (!exe && !game && !data) bundle_launch(argv[0], &exe, &game, &data);
+#endif
 #endif
         if (!exe || !game || !data) { fprintf(stderr, "usage: DungeonSiegeNative --exe <DungeonSiege2.exe> --game <game folder> --data <data folder>\n"); return 1; }
         NSString *bin = [[NSString stringWithUTF8String:argv[0]] stringByDeletingLastPathComponent];
@@ -829,7 +861,7 @@ int main(int argc, char **argv)
 #endif
             }
         }
-        w32_crash_init(data, DS_BUILD); w32_crash_thread("macOS UI thread");
+        w32_crash_init(data, DS_BUILD); crashlog_init(data); w32_crash_thread("macOS UI thread");
         signal(SIGPIPE, SIG_IGN);   /* Windows has no SIGPIPE: a write to a closed socket or pipe fails with an error (here
                                      * EPIPE); unignored, the app launched from Finder ended silently at the router lookup */
         { const int sigs[] = {SIGHUP, SIGINT, SIGQUIT, SIGALRM, SIGTERM, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGUSR1, SIGUSR2};
@@ -845,7 +877,7 @@ int main(int argc, char **argv)
         test_mode = getenv("DS_TEST") && atoi(getenv("DS_TEST"));
         if (test_mode) parse_script();
 
-        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; quick_exit_watch();
         AppDelegate *del = [AppDelegate new]; NSApp.delegate = del;
         NSMenu *bar = [NSMenu new], *appm = [NSMenu new]; NSMenuItem *it = [NSMenuItem new]; it.submenu = appm; [bar addItem:it];
         [appm addItemWithTitle:@"Quit " DS2_TITLE action:@selector(terminate:) keyEquivalent:@"q"]; NSApp.mainMenu = bar;
